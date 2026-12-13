@@ -235,14 +235,21 @@
   function isReviewBand(item) { const n=Number(item.score_total); return Number.isFinite(n) && n >= 70 && n <= 79; }
 
   function editorialRelease(item) { return isReviewBand(item)&&item.safety_checks?.editorial_only===true; }
+  function sourceAgeHours(item) {
+    const raw=item?.source_published_at;
+    const t=raw?Date.parse(raw):NaN;
+    return Number.isFinite(t)&&t<=Date.now()?(Date.now()-t)/3600000:NaN;
+  }
+  function staleSource(item){return sourceAgeHours(item)>48;}
+  function staleWarning(item){
+    return staleSource(item)?'<p class="small" style="color:var(--warning,#9a6100);font-weight:600">鮮度注意：発表から48時間超過（約'+Math.floor(sourceAgeHours(item))+'時間）。最新情報を確認のうえ編集長判断で公開できます。</p>':'';
+  }
   function readyForOneClick(item) {
     if (activeBrand!=='zen'||!item.luna_draft_id||item.article_id||
         !(Number(item.score_total)>=80||editorialRelease(item))||item.editorial_status!=='pending_review'||
         item.quality_status!=='structural_pass'||item.safety_checks?.passed!==true||
         item.safety_checks?.human_modified||item.safety_checks?.recheck_required) return false;
-    const publishedTime=new Date(item.source_published_at||'').getTime();
-    if(!Number.isFinite(publishedTime)||publishedTime>Date.now()||
-       publishedTime<Date.now()-48*3600000)return false;
+    if(!Number.isFinite(sourceAgeHours(item)))return false;
     const a=item.fact_rights_audit;
     if(a?.overall_status!=='ready'||a.factual_status!=='pass'||a.rights_status!=='pass')return false;
     const checked=new Date(a.checked_at||'').getTime();
@@ -262,6 +269,7 @@
       try{const url=new URL(rawUrl);if(url.protocol==='https:')official='<a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">公式発表を確認</a>';}catch{}
       return '<article class="review-row oneclick-ready-item" data-luna-draft-id="'+esc(item.luna_draft_id)+'">'+
         '<div class="oneclick-ready-head"><strong>'+esc(title)+'</strong><span class="oneclick-score">'+esc(item.score_total)+'点'+(editorialRelease(item)?'・編集長判断':'')+'</span></div>'+
+        staleWarning(item)+
         '<details class="oneclick-preview"><summary>原稿本文と善兆コメントを確認</summary><p class="oneclick-preview-body">'+esc(item.article_body||'')+'</p><p><strong>善兆コメント：</strong>'+esc(item.zencho_comment||'')+'</p><p class="small">'+esc(item.zencho_reason||'')+'</p></details>'+
         '<p class="small">一次情報・権利・引用・文章構造の自動照合済み。ボタンを押すとそのまま一般公開します。</p>'+
         '<div class="oneclick-ready-actions">'+official+'<button class="primary" type="button" data-action="luna-oneclick">確認して公開</button></div></article>';
@@ -320,20 +328,22 @@
     const canOneClick=readyForOneClick(item);
     const publishBlockReason=!item.luna_draft_id?'原稿生成待ち'
       :Number(item.score_total)<80&&!editorialRelease(item)?'編集長指定による原稿生成が必要'
-      :item.quality_status!=='structural_pass'?'引用・文章の自動確認が必要'
+      :!Number.isFinite(sourceAgeHours(item))?'発表日時が不明、または未来の日付です'
+      :item.quality_status!=='structural_pass'||item.safety_checks?.passed!==true||item.safety_checks?.human_modified||item.safety_checks?.recheck_required?'引用・文章の自動確認が必要'
       :item.fact_rights_audit?.overall_status!=='ready'?'根拠・権利の自動確認が必要'
-      :'公開期限やその他の公開条件を満たしていません';
+      :'審査結果の有効期限（24時間）やその他の公開条件を満たしていません';
     const lunaExtras = item.luna_draft_id ? `
       <div><b>記事本文（編集可能）</b><textarea data-luna-field="article_body" rows="8" style="width:100%;box-sizing:border-box;font:inherit">${esc(item.article_body||'')}</textarea></div>
       <div><b>タイトル（編集可能）</b><textarea data-luna-field="headline" rows="2" style="width:100%;box-sizing:border-box;font:inherit">${esc(item.headline||'')}</textarea></div>
       <div><b>${esc(ui().commentLabel)}（編集可能）</b><textarea data-luna-field="zencho_comment" rows="3" style="width:100%;box-sizing:border-box;font:inherit">${esc(item.zencho_comment||'')}</textarea></div>
       <div><b>なぜ善兆なのか（編集可能）</b><textarea data-luna-field="zencho_reason" rows="4" style="width:100%;box-sizing:border-box;font:inherit">${esc(item.zencho_reason||'')}</textarea></div>
+      ${staleWarning(item)}
       <div><b>原稿チェックと編集状態</b>${esc(item.quality_status||'未検査')} / ${esc(item.editorial_status||'未審査')}<br><span class="small">機械検証の通過は最終事実確認ではありません。原稿修正後は再検証が必要です。</span></div>
       <div><b>自動事実・権利照合</b><br>${item.fact_rights_audit?('事実：'+esc(item.fact_rights_audit.factual_status)+' / 権利：'+esc(item.fact_rights_audit.rights_status)+' / 総合：'+esc(item.fact_rights_audit.overall_status)):'未実施'}<br><span class="small">引用・数字・登録済み利用条件の機械照合です。独立した事実の裏付けや法的保証ではありません。</span>${item.fact_rights_audit?.attribution_text?'<details><summary>自動生成された出典表記</summary><p>'+esc(item.fact_rights_audit.attribution_text)+'</p></details>':''}${item.fact_rights_audit?.checks?'<details><summary>確認項目と保留理由</summary><pre style="white-space:pre-wrap">'+esc(JSON.stringify(item.fact_rights_audit.checks,null,2))+'</pre></details>':''}</div>
       <div><b>確認用メモ</b><textarea data-luna-field="review_note" rows="2" style="width:100%;box-sizing:border-box;font:inherit" placeholder="承認・差し戻しの理由を6文字以上で記入（必須）">${esc(item.review_note||'')}</textarea></div>
       <div><b>根拠引用</b><details><summary>${Array.isArray(item.evidence_claims)?item.evidence_claims.length:0}件の引用を確認</summary>${(Array.isArray(item.evidence_claims)?item.evidence_claims:[]).map(c=>`<p><strong>${esc(c.claim)}</strong><br><span class="small">出典：「${esc(c.quote)}」</span></p>`).join('')}</details></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px"><button class="ghost" type="button" data-action="luna-save" ${published?'disabled title="公開中の記事は原稿を直接変更できません"':''}>原稿を保存</button><button class="ghost" type="button" data-action="luna-recheck" ${published?'disabled':''}>根拠を再検証</button><button class="primary" type="button" data-action="luna-oneclick" ${canOneClick?'':'disabled title="'+esc(publishBlockReason)+'"'}>${published?'公開済み':'確認して公開'}</button><button class="ghost" type="button" data-action="luna-reject" ${published?'disabled':''}>差し戻す</button><button class="ghost" type="button" data-action="luna-reopen" ${published?'disabled':''}>確認待ちに戻す</button></div>
-      <p class="small" style="margin-top:8px">※全自動チェック合格で「確認して公開」1回。公開時には鮮度・根拠・権利も再確認します。</p>
+      <p class="small" style="margin-top:8px">※全自動チェック合格で公開できます。48時間を超えた原稿は編集長の追加確認が必要です。公開時に根拠・権利を再確認します。</p>
       ` : '';
     return `<article class="review-row ${featured ? 'is-featured' : ''}" data-key="${esc(item.item_key)}" data-article-id="${esc(item.article_id || '')}" data-evaluation-id="${esc(item.evaluation_id || '')}" data-luna-draft-id="${esc(item.luna_draft_id || '')}">
       <div class="score ${item.score_total == null ? 'na' : ''}">${item.score_total == null ? '－' : esc(item.score_total)}<small>${esc(scoreHint(item))}</small></div>
@@ -458,11 +468,11 @@
     const r=await fetch(`${CFG.supabaseUrl}/functions/v1/nyu-luna-oneclick-preflight`,{
       method:'POST',
       headers:{'Content-Type':'application/json',apikey:CFG.publishableKey,Authorization:`Bearer ${session.access_token}`},
-      body:JSON.stringify({mode:'run',draft_id:draftId,limit:1})
+      body:JSON.stringify({mode:'run',draft_id:draftId,limit:1,allow_stale:true})
     });
     const data=await r.json();
     if (!r.ok || !data.ok) throw new Error(data.error||'再検証に失敗しました');
-    if (!data.results?.length) throw new Error('確認待ち原稿が見つかりません');
+    if (!data.results?.length) throw new Error('再検証できる原稿が見つかりません。公開済み・差し戻し・発表日時・利用条件を確認してください。');
     return data;
   }
 
@@ -491,16 +501,23 @@
         if (!draftId) throw new Error('Luna原稿IDがありません');
         if (action==='luna-oneclick') {
           // One RPC executes authenticated approval, fresh audit and publication atomically.
+          const item=items.find(x=>x.luna_draft_id===draftId);
+          if(!item||!readyForOneClick(item))throw new Error('公開条件を再確認してください。');
+          const stale=staleSource(item);
+          if(stale&&!confirm('発表から48時間を超えています（約'+Math.floor(sourceAgeHours(item))+'時間）。\n公式発表・最新情報を確認し、編集長判断で公開しますか？')){
+            btn.disabled=false;btn.textContent=oldText;return;
+          }
           const result=await api('rpc/nyu_manage_luna_editorial',{method:'POST',body:{
             p_draft_id:draftId,p_action:'approve',
-            p_note:'自動審査済みの原稿を編集長が確認し、ワンクリック公開を承認'
+            p_note:(stale?'[鮮度超過確認]':'')+'自動審査済みの原稿を編集長が確認し、ワンクリック公開を承認'
           }});
           if(!result?.published)throw new Error('公開の完了を確認できませんでした');
           completionMessage='Luna記事を公開しました。サイトで読める状態になっています。';
         } else if (action==='luna-recheck') {
           const res=await apiLunaRecheck(draftId);
           if (!res.ok) throw new Error(res.error||'検証できませんでした');
-          status.textContent='原稿を再検証しました。';
+          const report=res.results?.[0];
+          completionMessage=report?.status==='ready_for_one_click'?'原稿の再検証が完了しました。公開できます。':'再検証結果：要確認。'+([...(report?.issues||[]),...(report?.fact_issues||[]),...(report?.rights_issues||[]),...(report?.error?[report.error]:[])].join(' / ')||'原稿の審査状態を確認してください。');
         } else {
           const get=k=>row.querySelector('[data-luna-field="'+k+'"]')?.value||'';
           const actions={'luna-save':'save','luna-reject':'reject','luna-reopen':'reopen'};
